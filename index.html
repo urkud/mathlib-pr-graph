@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mathlib PR graph</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --border: #d0d7de; --panel: #f6f8fa;
+    --edge: #8c959f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0d1117; --fg: #e6edf3; --muted: #8d96a0; --border: #30363d; --panel: #161b22; --edge: #6e7681; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  header label { display: flex; gap: 6px; align-items: center; }
+  input[type=text], input[type=password], input[type=search], select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+  button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  #status { color: var(--muted); margin-left: auto; }
+  #status.err { color: #cf222e; }
+  #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  #cy { flex: 1; min-height: 0; }
+  #info { padding: 6px 16px; border-top: 1px solid var(--border); background: var(--panel); min-height: 2.4em; font-size: 13px; }
+  a { color: inherit; }
+  #auth { flex: 1; display: none; align-items: center; justify-content: center; padding: 16px; }
+  #auth .card { max-width: 520px; width: 100%; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); padding: 20px 24px; }
+  #auth h1 { font-size: 18px; margin: 0 0 10px; }
+  #auth p, #auth ul { margin: 8px 0; }
+  #auth ul { padding-left: 20px; }
+  #auth form { display: flex; gap: 8px; margin-top: 14px; }
+  #auth input { flex: 1; min-width: 0; }
+  #auth .err { color: #cf222e; min-height: 1.4em; margin: 8px 0 0; }
+  body.need-auth header, body.need-auth #legend, body.need-auth #cy, body.need-auth #info { display: none; }
+  body.need-auth #auth { display: flex; }
+</style>
+</head>
+<body>
+<div id="auth">
+  <div class="card">
+    <h1>Connect to GitHub</h1>
+    <p>This page queries the GitHub API directly from your browser, and GitHub's GraphQL API requires a token even for public data. The token is stored only in this browser's <code>localStorage</code> and is sent only to <code>api.github.com</code>.</p>
+    <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a fine-grained token on GitHub ↗</a></p>
+    <p>Minimal permissions:</p>
+    <ul>
+      <li>Repository access: <strong>Public repositories (read-only)</strong></li>
+      <li>Permissions: <strong>none</strong> (leave everything unset)</li>
+      <li>A short expiration is fine; paste a new token when it expires.</li>
+    </ul>
+    <p style="color:var(--muted)">A classic token with <em>no scopes</em> also works (<a href="https://github.com/settings/tokens/new" target="_blank" rel="noopener">create one</a>).</p>
+    <form id="authForm">
+      <input type="password" id="authToken" placeholder="github_pat_… or ghp_…" autocomplete="off" required>
+      <button type="submit" id="authGo">Save</button>
+    </form>
+    <p class="err" id="authErr"></p>
+  </div>
+</div>
+<header>
+  <label>GitHub user <input type="text" id="user" size="16" placeholder="(your login)"></label>
+  <button id="signout" title="Forget the stored token">Change token</button>
+  <label><input type="checkbox" id="merged"> include merged/closed</label>
+  <label>Direction
+    <select id="dir"><option value="TB">top-down</option><option value="LR">left-right</option></select>
+  </label>
+  <label>Find <input type="search" id="find" size="20" placeholder="#number or title (Ctrl+F)" autocomplete="off"></label>
+  <button id="go">Load</button>
+  <span id="status"></span>
+</header>
+<div id="legend"></div>
+<div id="cy"></div>
+<div id="info">Click a node to open the PR. Edges point from a PR to the PR that <em>depends on</em> it.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<script>
+"use strict";
+const REPO = { owner: "leanprover-community", name: "mathlib4" };
+const MAX_PRS = 300;
+
+// Status table, in priority order: the first matching rule wins.
+// Colors are chosen to stay distinguishable in light and dark mode; the legend repeats the names.
+const STATUSES = [
+  { id: "merged",        text: "merged",              color: "#8250df", test: p => p.state === "MERGED" },
+  { id: "closed",        text: "closed",              color: "#6e7781", test: p => p.state === "CLOSED" },
+  { id: "ready",         text: "ready-to-merge",      color: "#1a7f37", test: p => p.labels.has("ready-to-merge") },
+  { id: "conflict",      text: "merge conflict",      color: "#cf222e", test: p => p.labels.has("merge-conflict") || p.mergeable === "CONFLICTING" },
+  { id: "draft",         text: "draft / WIP",         color: "#afb8c1", test: p => p.isDraft || p.labels.has("WIP") },
+  { id: "blocked",       text: "blocked by other PR", color: "#bf8700", test: p => p.labels.has("blocked-by-other-PR") },
+  { id: "author",        text: "awaiting author",     color: "#e16f24", test: p => p.labels.has("awaiting-author") },
+  { id: "zulip",         text: "awaiting Zulip",      color: "#0e8a8a", test: p => p.labels.has("awaiting-zulip") || p.labels.has("delegated") },
+  { id: "review",        text: "awaiting review",     color: "#0969da", test: p => p.labels.has("awaiting-review") || p.labels.has("maintainer-merge") },
+  { id: "other",         text: "other / unlabelled",  color: "#8c959f", test: () => true },
+];
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+function setStatus(msg, err = false) { const s = $("status"); s.textContent = msg; s.className = err ? "err" : ""; }
+
+// ---------- GitHub ----------
+async function gql(token, query, variables = {}) {
+  const r = await fetch("https://api.github.com/graphql", {
+    method: "POST",
+    headers: { "Authorization": "bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!r.ok) throw new Error(`GitHub HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const j = await r.json();
+  // Partial data is fine (e.g. a dependency pointing at an issue, not a PR); only fail if there is none.
+  if (!j.data) throw new Error((j.errors || []).map(e => e.message).join("; ") || "empty response");
+  return j.data;
+}
+
+const PR_FIELDS = `
+  number title url isDraft state mergeable body
+  author { login }
+  labels(first: 50) { nodes { name } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+
+function normalize(n) {
+  return {
+    number: n.number, title: n.title, url: n.url, isDraft: n.isDraft, state: n.state,
+    mergeable: n.mergeable, author: n.author ? n.author.login : "?",
+    labels: new Set(n.labels.nodes.map(l => l.name)),
+    ci: n.commits.nodes[0]?.commit.statusCheckRollup?.state || null,
+    deps: parseDeps(n.body || ""),
+  };
+}
+
+// "depends on: #123", "- [ ] depends on #123", or a full PR URL. Several per body are allowed.
+function parseDeps(body) {
+  const re = /depends\s+on:?\s*(?:https:\/\/github\.com\/leanprover-community\/mathlib4\/pull\/|#)(\d+)/gi;
+  const out = new Set();
+  for (const m of body.matchAll(re)) out.add(+m[1]);
+  return [...out];
+}
+
+async function fetchMine(token, user, includeMerged) {
+  let q = `repo:${REPO.owner}/${REPO.name} is:pr author:${user} sort:updated-desc`;
+  if (!includeMerged) q += " is:open";
+  const prs = [];
+  let after = null;
+  while (prs.length < MAX_PRS) {
+    const d = await gql(token, `
+      query($q: String!, $after: String) {
+        search(query: $q, type: ISSUE, first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { ... on PullRequest { ${PR_FIELDS} } }
+        }
+      }`, { q, after });
+    for (const n of d.search.nodes) if (n && n.number) prs.push(normalize(n));
+    if (!d.search.pageInfo.hasNextPage) break;
+    after = d.search.pageInfo.endCursor;
+    setStatus(`loaded ${prs.length} PRs…`);
+  }
+  return prs;
+}
+
+async function fetchByNumber(token, numbers) {
+  const found = [];
+  for (let i = 0; i < numbers.length; i += 20) {
+    const chunk = numbers.slice(i, i + 20);
+    const body = chunk.map(n => `p${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join("\n");
+    const d = await gql(token, `query { repository(owner: "${REPO.owner}", name: "${REPO.name}") { ${body} } }`);
+    for (const n of chunk) { const x = d.repository && d.repository["p" + n]; if (x) found.push(normalize(x)); }
+  }
+  return found;
+}
+
+// ---------- graph ----------
+function statusOf(p) { return STATUSES.find(s => s.test(p)); }
+
+async function build(token, user, includeMerged) {
+  const mine = await fetchMine(token, user, includeMerged);
+  const byNum = new Map(mine.map(p => [p.number, { ...p, external: false }]));
+
+  // Pull in dependencies that are not my own PRs (someone else's, or merged ones).
+  // One round only: dependencies of dependencies are not followed.
+  const missing = [...new Set(mine.flatMap(p => p.deps))].filter(n => !byNum.has(n));
+  if (missing.length) {
+    setStatus(`fetching ${missing.length} dependencies…`);
+    for (const p of await fetchByNumber(token, missing)) byNum.set(p.number, { ...p, external: true });
+  }
+
+  const elements = [];
+  const used = new Set();
+  const edges = [];
+  for (const p of byNum.values()) {
+    for (const d of p.deps) {
+      const dep = byNum.get(d);
+      if (!dep) continue;
+      if (!includeMerged && (dep.state !== "OPEN")) continue; // satisfied dependency: no edge
+      edges.push([d, p.number]);
+      used.add(d); used.add(p.number);
+    }
+  }
+  for (const p of byNum.values()) {
+    // Keep my own PRs always; external ones only if they are an endpoint of a shown edge.
+    if (p.external && !used.has(p.number)) continue;
+    const st = statusOf(p);
+    elements.push({ group: "nodes", data: {
+      id: "" + p.number, label: `#${p.number}\n${wrap(p.title)}`, color: st.color, statusText: st.text,
+      external: p.external, ciFail: p.ci === "FAILURE" || p.ci === "ERROR", url: p.url,
+      title: p.title, author: p.author, ci: p.ci,
+    }});
+  }
+  for (const [s, t] of edges) elements.push({ group: "edges", data: { id: `${s}-${t}`, source: "" + s, target: "" + t } });
+  return elements;
+}
+
+function wrap(s, w = 26, maxLines = 3) {
+  const words = s.split(/\s+/), lines = [""];
+  for (const word of words) {
+    if ((lines[lines.length - 1] + " " + word).trim().length > w && lines[lines.length - 1]) lines.push(word);
+    else lines[lines.length - 1] = (lines[lines.length - 1] + " " + word).trim();
+  }
+  if (lines.length > maxLines) { lines.length = maxLines; lines[maxLines - 1] += "…"; }
+  return lines.join("\n");
+}
+
+// Layout. cytoscape-dagre lays out the whole graph as one layered drawing, so unrelated trees end up
+// spread across one huge row, and it draws long edges as straight lines straight through other nodes.
+// Instead, run dagre on each connected component separately, pack the components into rows, and route
+// edges that span several ranks through dagre's bend points (as chains of invisible 1px nodes).
+const NODE_W = 190, NODE_H = 62, GAP = 40;
+
+function layoutElements(elements, dir) {
+  const nodes = elements.filter(e => e.group === "nodes");
+  const edges = elements.filter(e => e.group === "edges" && e.data.source !== e.data.target);
+
+  const parent = new Map(nodes.map(e => [e.data.id, e.data.id]));
+  const find = x => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+  for (const e of edges) parent.set(find(e.data.source), find(e.data.target));
+  const comps = new Map();
+  const comp = id => { const r = find(id); if (!comps.has(r)) comps.set(r, { nodes: [], edges: [] }); return comps.get(r); };
+  for (const e of nodes) comp(e.data.id).nodes.push(e);
+  for (const e of edges) comp(e.data.source).edges.push(e);
+
+  const laid = [];
+  for (const c of comps.values()) {
+    const g = new dagre.graphlib.Graph();
+    g.setGraph({ rankdir: dir, nodesep: 25, ranksep: 70, marginx: 0, marginy: 0 });
+    g.setDefaultEdgeLabel(() => ({}));
+    for (const e of c.nodes) g.setNode(e.data.id, { width: NODE_W, height: NODE_H });
+    for (const e of c.edges) g.setEdge(e.data.source, e.data.target);
+    dagre.layout(g);
+    laid.push({ c, g, w: g.graph().width, h: g.graph().height });
+  }
+
+  // Shelf packing: tallest components first, aim for a roughly 16:9 overall shape.
+  laid.sort((a, b) => b.h - a.h);
+  const area = laid.reduce((s, l) => s + (l.w + GAP) * (l.h + GAP), 0);
+  const rowW = Math.max(...laid.map(l => l.w), Math.sqrt(area * 1.8));
+  let x = 0, y = 0, rowH = 0;
+  const out = [];
+  for (const l of laid) {
+    if (x > 0 && x + l.w > rowW) { x = 0; y += rowH + GAP; rowH = 0; }
+    for (const e of l.c.nodes) {
+      const p = l.g.node(e.data.id);
+      out.push({ group: "nodes", data: { ...e.data }, position: { x: x + p.x, y: y + p.y } });
+    }
+    for (const e of l.c.edges) {
+      const pts = l.g.edge(e.data.source, e.data.target).points || [];
+      // 3 points = edge between adjacent ranks (straight is fine); more = it spans ranks and needs bends.
+      const bends = pts.length > 3 ? pts.slice(1, -1) : [];
+      if (!bends.length) { out.push({ group: "edges", data: { ...e.data } }); continue; }
+      let prev = e.data.source;
+      bends.forEach((b, i) => {
+        const id = `bend:${e.data.id}:${i}`;
+        out.push({ group: "nodes", data: { id, bend: true }, classes: "bend", position: { x: x + b.x, y: y + b.y } });
+        out.push({ group: "edges", data: { id: `${e.data.id}:${i}`, source: prev, target: id }, classes: "chain seg" });
+        prev = id;
+      });
+      out.push({ group: "edges", data: { id: e.data.id, source: prev, target: e.data.target }, classes: "chain" });
+    }
+    x += l.w + GAP; rowH = Math.max(rowH, l.h);
+  }
+  return out;
+}
+
+let cy = null;
+let lastElements = [];
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+function render(elements, dir) {
+  lastElements = elements;
+  if (cy) cy.destroy();
+  cy = cytoscape({
+    container: $("cy"),
+    elements: layoutElements(elements, dir),
+    wheelSensitivity: 0.3,
+    maxZoom: 1.5,
+    style: [
+      { selector: "node", style: {
+          "shape": "round-rectangle", "width": 190, "height": 62,
+          "background-color": "data(color)", "label": "data(label)",
+          "text-wrap": "wrap", "text-valign": "center", "text-halign": "center",
+          "font-size": 11, "color": "#fff", "text-outline-color": "data(color)", "text-outline-width": 1.5,
+          "border-width": 0 } },
+      { selector: "node[?external]", style: { "border-width": 2, "border-style": "dashed", "border-color": css("--fg") } },
+      { selector: "node[?ciFail]", style: { "border-width": 4, "border-style": "solid", "border-color": "#cf222e" } },
+      { selector: "node:selected", style: { "overlay-opacity": 0.15 } },
+      { selector: "node.dim", style: { "opacity": 0.2 } },
+      { selector: "node.hit", style: { "border-width": 5, "border-style": "solid", "border-color": "#f2cc60" } },
+      { selector: "node.bend", style: { "width": 1, "height": 1, "background-opacity": 0, "border-width": 0, "label": "", "events": "no" } },
+      { selector: "edge.chain", style: { "curve-style": "straight" } },
+      { selector: "edge.seg", style: { "target-arrow-shape": "none" } },
+      { selector: "edge", style: {
+          "width": 2, "line-color": css("--edge"), "target-arrow-color": css("--edge"),
+          "target-arrow-shape": "triangle", "curve-style": "bezier" } },
+    ],
+    layout: { name: "preset", fit: true, padding: 20 },
+  });
+  applyFind(false);
+  cy.on("tap", "node", e => window.open(e.target.data("url"), "_blank", "noopener"));
+  cy.on("mouseover", "node", e => {
+    const d = e.target.data();
+    $("info").textContent = `#${e.target.id()} ${d.title} — ${d.statusText}` +
+      (d.ci ? `, CI: ${d.ci}` : "") + ` — by ${d.author}` + (d.external ? " (not yours, dependency)" : "");
+  });
+}
+
+// Browser Ctrl+F can't see text drawn on the canvas, so the page has its own search:
+// matching nodes are highlighted, the rest dimmed; Enter jumps to the next match.
+let findHits = [], findIdx = -1;
+function applyFind(jump) {
+  if (!cy) return;
+  const raw = $("find").value.trim().toLowerCase().replace(/^#/, "");
+  const real = cy.nodes("[!bend]");
+  cy.batch(() => { real.removeClass("dim hit"); });
+  findHits = []; findIdx = -1;
+  if (!raw) return;
+  const isNum = /^\d+$/.test(raw);
+  const hits = real.filter(n => isNum
+    ? n.id().startsWith(raw) || n.data("title").toLowerCase().includes(raw)
+    : n.data("title").toLowerCase().includes(raw) || n.data("author").toLowerCase().includes(raw));
+  cy.batch(() => { real.not(hits).addClass("dim"); hits.addClass("hit"); });
+  findHits = hits.toArray();
+  $("info").textContent = findHits.length ? `${findHits.length} match${findHits.length === 1 ? "" : "es"} — Enter for next` : "no matches";
+  if (jump && findHits.length) { findIdx = 0; focusHit(); }
+}
+function focusHit() {
+  const n = findHits[findIdx];
+  cy.animate({ center: { eles: n }, zoom: Math.max(cy.zoom(), 0.9) }, { duration: 200 });
+}
+$("find").addEventListener("input", () => applyFind(true));
+$("find").addEventListener("keydown", e => {
+  if (e.key === "Enter" && findHits.length) { findIdx = (findIdx + 1) % findHits.length; focusHit(); e.preventDefault(); }
+  if (e.key === "Escape") { $("find").value = ""; applyFind(false); }
+});
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !document.body.classList.contains("need-auth")) {
+    e.preventDefault(); $("find").focus(); $("find").select();
+  }
+});
+
+function renderLegend() {
+  $("legend").innerHTML = STATUSES.map(s =>
+    `<span><span class="sw" style="background:${s.color}"></span>${s.text}</span>`).join("") +
+    `<span><span class="sw" style="border:3px solid #cf222e"></span>CI failing</span>` +
+    `<span><span class="sw" style="border:2px dashed ${css("--fg")}"></span>someone else's PR</span>`;
+}
+
+async function load() {
+  const token = store.get("gh-token");
+  if (!token) { showAuth(); return; }
+  $("go").disabled = true;
+  setStatus("loading…");
+  try {
+    let user = $("user").value.trim();
+    if (!user) {
+      user = (await gql(token, "query { viewer { login } }")).viewer.login;
+      $("user").value = user;
+    }
+    store.set("gh-user", user);
+    const els = await build(token, user, $("merged").checked);
+    const n = els.filter(e => e.group === "nodes").length;
+    render(els, $("dir").value);
+    setStatus(n ? `${n} PRs, ${els.length - n} dependency edges` : "no PRs found");
+  } catch (e) {
+    setStatus(e.message, true);
+    if (/HTTP 401/.test(e.message)) { store.set("gh-token", ""); showAuth("GitHub rejected the stored token; please enter a new one."); }
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function showAuth(msg = "") {
+  document.body.classList.add("need-auth");
+  $("authErr").textContent = msg;
+  $("authToken").value = "";
+  $("authToken").focus();
+}
+
+$("authForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const token = $("authToken").value.trim();
+  $("authGo").disabled = true;
+  $("authErr").textContent = "checking…";
+  try {
+    await gql(token, "query { viewer { login } }");   // validate before storing
+    store.set("gh-token", token);
+    document.body.classList.remove("need-auth");
+    load();
+  } catch (e) {
+    $("authErr").textContent = "That token didn't work: " + e.message;
+  } finally {
+    $("authGo").disabled = false;
+  }
+});
+$("signout").addEventListener("click", () => { store.set("gh-token", ""); if (cy) { cy.destroy(); cy = null; } showAuth(); });
+
+$("user").value = new URLSearchParams(location.search).get("user") || store.get("gh-user");
+$("go").addEventListener("click", load);
+$("dir").addEventListener("change", () => { if (cy) render(lastElements, $("dir").value); });
+renderLegend();
+if (store.get("gh-token")) load(); else showAuth();
+</script>
+</body>
+</html>
