@@ -177,6 +177,33 @@ async function fetchByNumber(token, numbers) {
 // ---------- graph ----------
 function statusOf(p) { return STATUSES.find(s => s.test(p)); }
 
+// Drop an edge u→v when v is also reachable from u by another path, since the longer chain already
+// implies it. Edges are checked against the edges still remaining, so reachability is always preserved
+// (even if the dependencies contain a cycle).
+function transitiveReduction(edges) {
+  const out = new Map();
+  for (const [s, t] of edges) { if (!out.has(s)) out.set(s, new Set()); out.get(s).add(t); }
+  const alternatePath = (from, to) => {
+    const seen = new Set([from]), stack = [...out.get(from)].filter(n => n !== to);
+    while (stack.length) {
+      const n = stack.pop();
+      if (n === to) return true;
+      if (seen.has(n)) continue;
+      seen.add(n);
+      for (const m of out.get(n) || []) stack.push(m);
+    }
+    return false;
+  };
+  const keep = [];
+  const unique = [...new Map(edges.map(e => [e.join("→"), e])).values()];
+  for (const [s, t] of unique) {
+    if (alternatePath(s, t)) out.get(s).delete(t); else keep.push([s, t]);
+  }
+  return keep;
+}
+
+let dropped = 0;   // number of transitive edges hidden by the last build()
+
 async function build(token, user, includeMerged) {
   const mine = await fetchMine(token, user, includeMerged);
   const byNum = new Map(mine.map(p => [p.number, { ...p, external: false }]));
@@ -198,9 +225,12 @@ async function build(token, user, includeMerged) {
       if (!dep) continue;
       if (!includeMerged && (dep.state !== "OPEN")) continue; // satisfied dependency: no edge
       edges.push([d, p.number]);
-      used.add(d); used.add(p.number);
     }
   }
+  const reduced = transitiveReduction(edges);
+  dropped = edges.length - reduced.length;
+  edges.length = 0; edges.push(...reduced);
+  for (const [s, t] of edges) { used.add(s); used.add(t); }
   for (const p of byNum.values()) {
     // Keep my own PRs always; external ones only if they are an endpoint of a shown edge.
     if (p.external && !used.has(p.number)) continue;
@@ -383,7 +413,7 @@ async function load() {
     const els = await build(token, user, $("merged").checked);
     const n = els.filter(e => e.group === "nodes").length;
     render(els, $("dir").value);
-    setStatus(n ? `${n} PRs, ${els.length - n} dependency edges` : "no PRs found");
+    setStatus(n ? `${n} PRs, ${els.length - n} dependency edges` + (dropped ? ` (${dropped} transitive hidden)` : "") : "no PRs found");
   } catch (e) {
     setStatus(e.message, true);
     if (/HTTP 401/.test(e.message)) { store.set("gh-token", ""); showAuth("GitHub rejected the stored token; please enter a new one."); }
