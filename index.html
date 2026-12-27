@@ -20,6 +20,14 @@
   input[type=text], input[type=password], input[type=search], select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
   button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
   button:hover { border-color: var(--muted); }
+  .find { display: flex; gap: 6px; align-items: center; }
+  .find-box { position: relative; }
+  #find { padding-right: 26px; }
+  #find::-webkit-search-cancel-button { display: none; } /* replaced by #findClear, which works in every browser */
+  #findClear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: var(--muted); color: var(--bg); display: flex; align-items: center; justify-content: center; }
+  #findClear:hover { background: var(--fg); }
+  #findClear svg { width: 8px; height: 8px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  #find:placeholder-shown + #findClear { display: none; }
   #status { color: var(--muted); margin-left: auto; }
   #status.err { color: #cf222e; }
   #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
@@ -66,7 +74,13 @@
   <label>Direction
     <select id="dir"><option value="TB">top-down</option><option value="LR">left-right</option></select>
   </label>
-  <label>Find <input type="search" id="find" size="20" placeholder="#number or title (Ctrl+F)" autocomplete="off"></label>
+  <div class="find">
+    <label for="find">Find</label>
+    <span class="find-box">
+      <input type="search" id="find" size="20" placeholder="#number or title (Ctrl+F)" autocomplete="off">
+      <button type="button" id="findClear" title="Clear (Esc)" aria-label="Clear search"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1l-6 6"/></svg></button>
+    </span>
+  </div>
   <button id="go">Load</button>
   <span id="status"></span>
 </header>
@@ -380,10 +394,12 @@ function focusHit() {
   const n = findHits[findIdx];
   cy.animate({ center: { eles: n }, zoom: Math.max(cy.zoom(), 0.9) }, { duration: 200 });
 }
+function clearFind() { $("find").value = ""; applyFind(false); }
+$("findClear").addEventListener("click", () => { clearFind(); $("find").focus(); });
 $("find").addEventListener("input", () => applyFind(true));
 $("find").addEventListener("keydown", e => {
   if (e.key === "Enter" && findHits.length) { findIdx = (findIdx + 1) % findHits.length; focusHit(); e.preventDefault(); }
-  if (e.key === "Escape") { $("find").value = ""; applyFind(false); }
+  if (e.key === "Escape") clearFind();
 });
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !document.body.classList.contains("need-auth")) {
