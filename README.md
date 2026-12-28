@@ -42,6 +42,9 @@ could read it, so use a short-lived, read-only token. "Change token" in the head
   and the groups are packed into rows.
 - **Find:** the search box (also Ctrl+F) matches a PR number, title or author, highlights matches and
   jumps between them with Enter. The browser's own Ctrl+F can't see text drawn on the canvas.
+- **One component:** right-click a node, or type a PR number into "Component of", to show only the PRs
+  connected to it by dependencies (in either direction). Right-click again or press "Show all" to go back.
+  The choice is kept in the URL as `?pr=1234`, so you can bookmark a project.
 - Click a node to open the PR, and hover for details.
 
 ## Limitations

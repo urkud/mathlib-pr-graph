@@ -81,12 +81,17 @@
       <button type="button" id="findClear" title="Clear (Esc)" aria-label="Clear search"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1l-6 6"/></svg></button>
     </span>
   </div>
+  <div class="find">
+    <label for="focus" title="Show only the PRs connected to this one by dependencies">Component of</label>
+    <input type="text" id="focus" size="9" placeholder="#number" autocomplete="off" title="Show only the PRs connected to this one by dependencies (or right-click a node)">
+    <button type="button" id="focusClear" hidden>Show all</button>
+  </div>
   <button id="go">Load</button>
   <span id="status"></span>
 </header>
 <div id="legend"></div>
 <div id="cy"></div>
-<div id="info">Click a node to open the PR. Edges point from a PR to the PR that <em>depends on</em> it.</div>
+<div id="info">Click a node to open the PR; right-click it to show only its connected component. Edges point from a PR to the PR that <em>depends on</em> it.</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
@@ -269,13 +274,8 @@ function wrap(s, w = 26, maxLines = 3) {
   return lines.join("\n");
 }
 
-// Layout. cytoscape-dagre lays out the whole graph as one layered drawing, so unrelated trees end up
-// spread across one huge row, and it draws long edges as straight lines straight through other nodes.
-// Instead, run dagre on each connected component separately, pack the components into rows, and route
-// edges that span several ranks through dagre's bend points (as chains of invisible 1px nodes).
-const NODE_W = 190, NODE_H = 62, GAP = 40;
-
-function layoutElements(elements, dir) {
+// Split the graph into connected components (ignoring edge directions): [{ nodes, edges }, …].
+function components(elements) {
   const nodes = elements.filter(e => e.group === "nodes");
   const edges = elements.filter(e => e.group === "edges" && e.data.source !== e.data.target);
 
@@ -286,9 +286,18 @@ function layoutElements(elements, dir) {
   const comp = id => { const r = find(id); if (!comps.has(r)) comps.set(r, { nodes: [], edges: [] }); return comps.get(r); };
   for (const e of nodes) comp(e.data.id).nodes.push(e);
   for (const e of edges) comp(e.data.source).edges.push(e);
+  return [...comps.values()];
+}
 
+// Layout. cytoscape-dagre lays out the whole graph as one layered drawing, so unrelated trees end up
+// spread across one huge row, and it draws long edges as straight lines straight through other nodes.
+// Instead, run dagre on each connected component separately, pack the components into rows, and route
+// edges that span several ranks through dagre's bend points (as chains of invisible 1px nodes).
+const NODE_W = 190, NODE_H = 62, GAP = 40;
+
+function layoutElements(elements, dir) {
   const laid = [];
-  for (const c of comps.values()) {
+  for (const c of components(elements)) {
     const g = new dagre.graphlib.Graph();
     g.setGraph({ rankdir: dir, nodesep: 25, ranksep: 70, marginx: 0, marginy: 0 });
     g.setDefaultEdgeLabel(() => ({}));
@@ -330,11 +339,11 @@ function layoutElements(elements, dir) {
 }
 
 let cy = null;
-let lastElements = [];
+let allElements = null;   // the whole graph from the last load, before restricting to a component
+let restricted = false;   // is only one component shown?
 function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
 
 function render(elements, dir) {
-  lastElements = elements;
   if (cy) cy.destroy();
   cy = cytoscape({
     container: $("cy"),
@@ -364,12 +373,45 @@ function render(elements, dir) {
   });
   applyFind(false);
   cy.on("tap", "node", e => window.open(e.target.data("url"), "_blank", "noopener"));
+  // Right-click (two-finger tap on touch screens) toggles between the node's component and the whole graph.
+  // Deferred because it destroys this cytoscape instance, which is still dispatching the event.
+  cy.on("cxttap", "node", e => { const id = e.target.id(); setTimeout(() => setFocus(restricted ? "" : id)); });
   cy.on("mouseover", "node", e => {
     const d = e.target.data();
     $("info").textContent = `#${e.target.id()} ${d.title} — ${d.statusText}` +
       (d.ci ? `, CI: ${d.ci}` : "") + ` — by ${d.author}` + (d.external ? " (not yours, dependency)" : "");
   });
 }
+
+// ---------- restricting to one connected component ----------
+// The PR number in the "Component of" box ("123", "#123" or a PR URL), or "" if there is none.
+function focusNumber() { return $("focus").value.trim().match(/(?:^#?|\/pull\/)(\d+)/)?.[1] || ""; }
+
+// Draw the loaded graph, or only the component of the PR in the "Component of" box.
+function show() {
+  const raw = $("focus").value.trim(), num = focusNumber();
+  $("focusClear").hidden = !raw;
+  // Keep the choice in the URL, so that it survives a reload and can be bookmarked.
+  const url = new URL(location.href);
+  if (num) url.searchParams.set("pr", num); else url.searchParams.delete("pr");
+  try { history.replaceState(null, "", url); } catch {}
+  if (!allElements) return;
+
+  const comp = num && components(allElements).find(c => c.nodes.some(e => e.data.id === num));
+  restricted = !!comp;
+  const els = comp ? [...comp.nodes, ...comp.edges] : allElements;
+  render(els, $("dir").value);
+  if (raw && !comp) { setStatus(num ? `#${num} is not in this graph; showing all PRs` : `"${raw}" is not a PR number; showing all PRs`, true); return; }
+  const total = allElements.filter(e => e.group === "nodes").length;
+  const n = els.filter(e => e.group === "nodes").length;
+  setStatus(!total ? "no PRs found"
+    : comp ? `${n} of ${total} PRs, ${els.length - n} dependency edges`
+    : `${n} PRs, ${els.length - n} dependency edges` + (dropped ? ` (${dropped} transitive hidden)` : ""));
+}
+function setFocus(num) { $("focus").value = num ? "#" + num : ""; show(); }
+$("focus").addEventListener("change", show);
+$("focus").addEventListener("keydown", e => { if (e.key === "Escape") setFocus(""); });
+$("focusClear").addEventListener("click", () => setFocus(""));
 
 // Browser Ctrl+F can't see text drawn on the canvas, so the page has its own search:
 // matching nodes are highlighted, the rest dimmed; Enter jumps to the next match.
@@ -387,7 +429,7 @@ function applyFind(jump) {
     : n.data("title").toLowerCase().includes(raw) || n.data("author").toLowerCase().includes(raw));
   cy.batch(() => { real.not(hits).addClass("dim"); hits.addClass("hit"); });
   findHits = hits.toArray();
-  $("info").textContent = findHits.length ? `${findHits.length} match${findHits.length === 1 ? "" : "es"} — Enter for next` : "no matches";
+  $("info").textContent = findHits.length ? `${findHits.length} match${findHits.length === 1 ? "" : "es"} — Enter for next` : restricted ? "no matches among the PRs shown" : "no matches";
   if (jump && findHits.length) { findIdx = 0; focusHit(); }
 }
 function focusHit() {
@@ -426,10 +468,8 @@ async function load() {
       $("user").value = user;
     }
     store.set("gh-user", user);
-    const els = await build(token, user, $("merged").checked);
-    const n = els.filter(e => e.group === "nodes").length;
-    render(els, $("dir").value);
-    setStatus(n ? `${n} PRs, ${els.length - n} dependency edges` + (dropped ? ` (${dropped} transitive hidden)` : "") : "no PRs found");
+    allElements = await build(token, user, $("merged").checked);
+    show();
   } catch (e) {
     setStatus(e.message, true);
     if (/HTTP 401/.test(e.message)) { store.set("gh-token", ""); showAuth("GitHub rejected the stored token; please enter a new one."); }
@@ -461,11 +501,12 @@ $("authForm").addEventListener("submit", async ev => {
     $("authGo").disabled = false;
   }
 });
-$("signout").addEventListener("click", () => { store.set("gh-token", ""); if (cy) { cy.destroy(); cy = null; } showAuth(); });
+$("signout").addEventListener("click", () => { store.set("gh-token", ""); allElements = null; if (cy) { cy.destroy(); cy = null; } showAuth(); });
 
 $("user").value = new URLSearchParams(location.search).get("user") || store.get("gh-user");
+$("focus").value = new URLSearchParams(location.search).get("pr") || "";
 $("go").addEventListener("click", load);
-$("dir").addEventListener("change", () => { if (cy) render(lastElements, $("dir").value); });
+$("dir").addEventListener("change", () => { if (cy) show(); });
 renderLegend();
 if (store.get("gh-token")) load(); else showAuth();
 </script>
