@@ -22,12 +22,12 @@
   button:hover { border-color: var(--muted); }
   .find { display: flex; gap: 6px; align-items: center; }
   .find-box { position: relative; }
-  #find { padding-right: 26px; }
-  #find::-webkit-search-cancel-button { display: none; } /* replaced by #findClear, which works in every browser */
-  #findClear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: var(--muted); color: var(--bg); display: flex; align-items: center; justify-content: center; }
-  #findClear:hover { background: var(--fg); }
-  #findClear svg { width: 8px; height: 8px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-  #find:placeholder-shown + #findClear { display: none; }
+  .find-box input { padding-right: 26px; }
+  #find::-webkit-search-cancel-button { display: none; } /* replaced by .clear, which works in every browser */
+  .clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: var(--muted); color: var(--bg); display: flex; align-items: center; justify-content: center; }
+  .clear:hover { background: var(--fg); }
+  .clear svg { width: 8px; height: 8px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  .find-box input:placeholder-shown + .clear { display: none; }
   #status { color: var(--muted); margin-left: auto; }
   #status.err { color: #cf222e; }
   #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
@@ -78,13 +78,15 @@
     <label for="find">Find</label>
     <span class="find-box">
       <input type="search" id="find" size="20" placeholder="#number or title (Ctrl+F)" autocomplete="off">
-      <button type="button" id="findClear" title="Clear (Esc)" aria-label="Clear search"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1l-6 6"/></svg></button>
+      <button type="button" id="findClear" class="clear" title="Clear (Esc)" aria-label="Clear search"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1l-6 6"/></svg></button>
     </span>
   </div>
   <div class="find">
     <label for="focus" title="Show only the PRs connected to this one by dependencies">Component of</label>
-    <input type="text" id="focus" size="9" placeholder="#number" autocomplete="off" title="Show only the PRs connected to this one by dependencies (or right-click a node)">
-    <button type="button" id="focusClear" hidden>Show all</button>
+    <span class="find-box">
+      <input type="text" id="focus" size="9" placeholder="#number" autocomplete="off" title="Show only the PRs connected to this one by dependencies (or right-click a node)">
+      <button type="button" id="focusClear" class="clear" title="Show all PRs (Esc)" aria-label="Show all PRs"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1l-6 6"/></svg></button>
+    </span>
   </div>
   <button id="go">Load</button>
   <span id="status"></span>
@@ -390,7 +392,6 @@ function focusNumber() { return $("focus").value.trim().match(/(?:^#?|\/pull\/)(
 // Draw the loaded graph, or only the component of the PR in the "Component of" box.
 function show() {
   const raw = $("focus").value.trim(), num = focusNumber();
-  $("focusClear").hidden = !raw;
   // Keep the choice in the URL, so that it survives a reload and can be bookmarked.
   const url = new URL(location.href);
   if (num) url.searchParams.set("pr", num); else url.searchParams.delete("pr");
@@ -411,7 +412,7 @@ function show() {
 function setFocus(num) { $("focus").value = num ? "#" + num : ""; show(); }
 $("focus").addEventListener("change", show);
 $("focus").addEventListener("keydown", e => { if (e.key === "Escape") setFocus(""); });
-$("focusClear").addEventListener("click", () => setFocus(""));
+$("focusClear").addEventListener("click", () => { setFocus(""); $("focus").focus(); });
 
 // Browser Ctrl+F can't see text drawn on the canvas, so the page has its own search:
 // matching nodes are highlighted, the rest dimmed; Enter jumps to the next match.
